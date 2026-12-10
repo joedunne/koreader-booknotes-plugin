@@ -174,7 +174,12 @@ function BookNotes:showBookNotes()
         })
     end
 
-    self:showUnifiedNotes(notes_file_path)
+    if G_reader_settings:readSetting("booknotes_ai_auto") == true
+        and self:getAIKey() ~= "" and not self:hasCharacters(notes_file_path) then
+        self:generateCharacters(notes_file_path)
+    else
+        self:showUnifiedNotes(notes_file_path)
+    end
 end
 
 -- isInDocSettings: Returns true if path sits under KOReader's docsettings directory.
@@ -298,7 +303,7 @@ function BookNotes:formatCharactersSection(body)
 
     for line in (body .. "\n"):gmatch("(.-)\n") do
         local trimmed = line:match("^%s*(.-)%s*$")
-        if trimmed ~= "" then
+        if trimmed ~= "" and trimmed ~= "-" then
             local entry = trimmed:gsub("^[-*]%s*", ""):gsub("^•%s*", "")
             local name, desc = entry:match("^([^:]+):%s*(.+)$")
             if name and desc then
@@ -365,8 +370,7 @@ function BookNotes:showUnifiedNotes(filepath)
 
     local display_text = self:buildUnifiedDisplay(sections, section_order)
     if display_text == "" then
-        self:editNotesFile(filepath)
-        return
+        display_text = _("No notes yet. Generate characters or edit notes.")
     end
 
     local viewer
@@ -411,10 +415,20 @@ function BookNotes:showUnifiedNotes(filepath)
         width = Screen:getWidth() * 0.92,
         height = Screen:getHeight() * 0.9,
         buttons_table = {
+            {
+                { text = self:hasCharacters(filepath) and _("Regenerate Characters") or _("Generate Characters"),
+                  callback = function()
+                      self:requestCharacters(filepath, viewer)
+                  end },
+                { text = _("AI Settings"), callback = function()
+                      self:showAISettings()
+                  end },
+            },
             buttons_row,
         },
     }
 
+    self.ai_notes_viewer = viewer
     UIManager:show(viewer)
 end
 
@@ -645,6 +659,151 @@ function BookNotes:editNotesFile(filepath, parent_menu)
 
     UIManager:show(edit_dialog)
     edit_dialog:onShowKeyboard()
+end
+
+
+function BookNotes:getAIKey()
+    return os.getenv("OPENAI_API_KEY") or G_reader_settings:readSetting("booknotes_ai_key") or ""
+end
+
+function BookNotes:getBookAuthor()
+    local props = self.ui.doc_props or (self.ui.document.getProps and self.ui.document:getProps()) or {}
+    local author = props.authors or props.author or "Unknown"
+    if type(author) == "table" then author = table.concat(author, ", ") end
+    return tostring(author)
+end
+
+function BookNotes:hasCharacters(filepath)
+    local sections = self:parseNotesFile(filepath)
+    if not sections then return false end
+    for name, body in pairs(sections) do
+        if name:lower() == "characters" then
+            return body:gsub("[%s%-*]", "") ~= ""
+        end
+    end
+    return false
+end
+
+-- Preserve every byte outside the first Characters section.
+function BookNotes:updateCharactersSection(filepath, characters)
+    local f = io.open(filepath, "rb")
+    if not f then return false, "Cannot read notes" end
+    local original = f:read("*a"); f:close()
+    local eol = original:find("\r\n", 1, true) and "\r\n" or "\n"
+    characters = characters:gsub("\n", eol)
+    local start_body, next_header
+    local pos = 1
+    while pos <= #original do
+        local nl = original:find("\n", pos, true)
+        local line = original:sub(pos, nl and nl-1 or #original)
+        local name = line:match("^%s*===%s*([^=]+)%s*===%s*$")
+        if name then
+            if start_body then next_header = pos; break end
+            if name:match("^%s*(.-)%s*$"):lower() == "characters" then
+                start_body = nl and nl+1 or #original+1
+            end
+        end
+        if not nl then break end
+        pos = nl+1
+    end
+    local updated
+    if start_body then
+        local prefix = original:sub(1, start_body-1)
+        if prefix:sub(-1) ~= "\n" then prefix = prefix..eol end
+        updated = prefix..characters..eol..eol..(next_header and original:sub(next_header) or "")
+    else
+        updated = "=== Characters ==="..eol..characters..eol..eol..original
+    end
+    local tmp = filepath..".ai.tmp"
+    local out, err = io.open(tmp, "wb")
+    if not out then return false, err end
+    local written = out:write(updated)
+    local closed = out:close()
+    if not written or not closed then os.remove(tmp); return false, "Write failed" end
+    local ok, rename_err = os.rename(tmp, filepath)
+    if not ok then os.remove(tmp) end
+    return ok, rename_err
+end
+
+function BookNotes:requestCharacters(filepath, viewer)
+    local function run()
+        UIManager:close(viewer)
+        self:generateCharacters(filepath)
+    end
+    if self:hasCharacters(filepath) then
+        local ConfirmBox = require("ui/widget/confirmbox")
+        UIManager:show(ConfirmBox:new{ text = _("Replace existing character notes? Other sections will be preserved."), ok_callback = run })
+    else run() end
+end
+
+function BookNotes:generateCharacters(filepath)
+    local key = self:getAIKey()
+    if key == "" then
+        self:showUnifiedNotes(filepath)
+        UIManager:show(InfoMessage:new{ text = _("Configure an OpenAI API key in AI Settings first.") })
+        return
+    end
+    local title, author = self:getBookTitle(), self:getBookAuthor()
+    local model = G_reader_settings:readSetting("booknotes_ai_model") or "gpt-4.1-mini"
+    local network = require("ui/network/manager")
+    -- Keep the existing viewer accessible if the network prompt is cancelled.
+    self:showUnifiedNotes(filepath)
+    if not network:isOnline() then
+        UIManager:show(InfoMessage:new{ text = _("Connect to Wi-Fi, then select Generate Characters again.") })
+        return
+    end
+    local progress = InfoMessage:new{ text = _("Generating setup-only character notes…") }
+    UIManager:show(progress)
+    UIManager:scheduleIn(0.2, function()
+        local ok, result, err = pcall(function()
+            local ai = require("booknotes_ai")
+            return ai.generate(title, author, key, model)
+        end)
+        UIManager:close(progress)
+        if ok and result then
+            local saved, save_err = self:updateCharactersSection(filepath, result)
+            if saved then
+                -- Existing viewer must be closed before displaying refreshed notes.
+                if self.ai_notes_viewer then UIManager:close(self.ai_notes_viewer) end
+                self:showUnifiedNotes(filepath)
+                return
+            end
+            err = save_err
+        elseif not ok then err = "AI module or network error." end
+        UIManager:show(InfoMessage:new{ text = tostring(err or "Generation failed.") })
+    end)
+end
+
+function BookNotes:showAISettings()
+    local menu
+    local function editSetting(title, setting, default)
+        local dialog
+        dialog = InputDialog:new{
+            title = title, input = G_reader_settings:readSetting(setting) or default,
+            input_type = "text", buttons = {{
+                {text = _("Cancel"), callback = function() UIManager:close(dialog) end},
+                {text = _("Save"), callback = function()
+                    local value = dialog:getInputText():match("^%s*(.-)%s*$")
+                    if setting == "booknotes_ai_model" and value == "" then value = default end
+                    G_reader_settings:saveSetting(setting, value)
+                    G_reader_settings:flush()
+                    UIManager:close(dialog)
+                end},
+            }},
+        }
+        UIManager:show(dialog); dialog:onShowKeyboard()
+    end
+    menu = Menu:new{ title = _("Book Notes AI Settings"), width = Screen:getWidth()*0.9,
+        height = Screen:getHeight()*0.8, item_table = {
+            {text = _("Set OpenAI API key (stored locally)"), callback = function() editSetting(_("OpenAI API key"), "booknotes_ai_key", "") end},
+            {text = _("Set AI model"), callback = function() editSetting(_("AI model"), "booknotes_ai_model", "gpt-4.1-mini") end},
+            {text = G_reader_settings:readSetting("booknotes_ai_auto") == true and _("Automatic generation: ON") or _("Automatic generation: OFF"), callback = function()
+                G_reader_settings:saveSetting("booknotes_ai_auto", not G_reader_settings:readSetting("booknotes_ai_auto"))
+                G_reader_settings:flush(); UIManager:close(menu); self:showAISettings()
+            end},
+        },
+    }
+    UIManager:show(menu)
 end
 
 -- Return the plugin class
