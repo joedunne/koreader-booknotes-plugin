@@ -25,7 +25,7 @@ local util = require("util")
 local T = ffiUtil.template
 
 local DEFAULT_NOTES_TEMPLATE = [[=== Characters ===
-- 
+-
 
 === Summary ===
 
@@ -87,7 +87,7 @@ function BookNotes:init()
         self.ui.menu:registerToMainMenu(self)
     end
     self:registerFileDialogButton()
-    logger.info("BookNotes: Plugin initialized.")
+    logger.info("BookNotes v22: Plugin initialized.")
 end
 
 -- registerFileDialogButton: Adds "Book Notes", "Generate Characters", and "Fill Gaps" buttons
@@ -181,6 +181,38 @@ function BookNotes:addToMainMenu(menu_items)
                 end,
             },
             {
+                text = _("Character Detail"),
+                sub_item_table = {
+                    {
+                        text = _("Brief"),
+                        checked_func = function() return self:getConfig().character_detail == "brief" end,
+                        callback = function()
+                            local cfg = self:getConfig()
+                            cfg.character_detail = "brief"
+                            self:saveConfig(cfg)
+                        end,
+                    },
+                    {
+                        text = _("Standard"),
+                        checked_func = function() return self:getConfig().character_detail == "standard" end,
+                        callback = function()
+                            local cfg = self:getConfig()
+                            cfg.character_detail = "standard"
+                            self:saveConfig(cfg)
+                        end,
+                    },
+                    {
+                        text = _("Detailed"),
+                        checked_func = function() return self:getConfig().character_detail == "detailed" end,
+                        callback = function()
+                            local cfg = self:getConfig()
+                            cfg.character_detail = "detailed"
+                            self:saveConfig(cfg)
+                        end,
+                    },
+                },
+            },
+            {
                 text = _("API Settings"),
                 callback = function()
                     self:showApiSettingsDialog()
@@ -208,13 +240,12 @@ end
 
 -- normalizeApiUrl: Fixes bare domains (like https://openai.com) into full chat/completions URLs.
 function BookNotes:normalizeApiUrl(url)
-    local u = (url or ""):match("^%s*(.-)%s*$")
-    if u == "" then
-        return "https://api.openai.com/v1/chat/completions"
-    end
-    u = u:gsub("/+$", "")
-    u = u:gsub("^https?://openai%.com", "https://api.openai.com")
-    if u == "https://api.openai.com" or u == "https://api.openai.com/v1" then
+    local u = (url or ""):match("^%s*(.-)%s*$"):gsub("/+$", "")
+    local host_path = u:lower():gsub("^https?://", "")
+    if u == "" or host_path == "openai.com" or host_path == "www.openai.com"
+        or host_path == "api.openai.com" or host_path == "api.openai.com/v1"
+        or host_path == "openai.com/v1" or host_path == "openai.com/v1/chat/completions"
+        or host_path == "api.openai.com/v1/chat/completions" then
         return "https://api.openai.com/v1/chat/completions"
     end
     return u
@@ -232,6 +263,7 @@ function BookNotes:getConfig()
                 saved.api_url = saved.api_url or loaded.api_url
                 saved.api_key = saved.api_key or loaded.api_key
                 saved.model = saved.model or loaded.model
+                saved.character_detail = saved.character_detail or loaded.character_detail
             else
                 logger.warn("BookNotes: Failed to parse config at " .. cfg_path .. ": " .. tostring(loaded))
             end
@@ -244,25 +276,27 @@ function BookNotes:getConfig()
             saved.api_url = saved.api_url or reader_saved.api_url
             saved.api_key = saved.api_key or reader_saved.api_key
             saved.model = saved.model or reader_saved.model
+            saved.character_detail = saved.character_detail or reader_saved.character_detail
         end
         saved.api_key = saved.api_key
-            or G_reader_settings:readSetting("booknotes_api_key")
-            or G_reader_settings:readSetting("gemini_api_key")
-            or G_reader_settings:readSetting("openai_api_key")
+        or G_reader_settings:readSetting("booknotes_api_key")
+        or G_reader_settings:readSetting("gemini_api_key")
+        or G_reader_settings:readSetting("openai_api_key")
         saved.api_url = saved.api_url
-            or G_reader_settings:readSetting("booknotes_api_url")
+        or G_reader_settings:readSetting("booknotes_api_url")
         saved.model = saved.model
-            or G_reader_settings:readSetting("booknotes_model")
+        or G_reader_settings:readSetting("booknotes_model")
     end
 
     local api_url = self:normalizeApiUrl(saved.api_url)
     local api_key = (saved.api_key or ""):match("^%s*(.-)%s*$")
-    local model = (saved.model or "gpt-6-luna"):match("^%s*(.-)%s*$")
+    local model = "gpt-5-search-api"
 
     return {
         api_url = api_url,
         api_key = api_key,
-        model = model ~= "" and model or "gpt-6-luna",
+        model = model,
+        character_detail = ({brief=true, standard=true, detailed=true})[saved.character_detail or ""] and saved.character_detail or "standard",
     }
 end
 
@@ -275,14 +309,13 @@ function BookNotes:saveConfig(cfg)
     if parent_dir and parent_dir ~= "" then
         util.makePath(parent_dir)
     end
-
     local serialized = string.format(
-        "return {\n    api_url = %q,\n    api_key = %q,\n    model = %q,\n}\n",
+        "return {\n    api_url = %q,\n    api_key = %q,\n    model = %q,\n    character_detail = %q,\n}\n",
         cfg.api_url or "",
         cfg.api_key or "",
-        cfg.model or ""
+        cfg.model or "",
+        cfg.character_detail or "standard"
     )
-
     local file, err = io.open(cfg_path, "w")
     if file then
         file:write(serialized)
@@ -290,7 +323,6 @@ function BookNotes:saveConfig(cfg)
     else
         logger.warn("BookNotes: Could not write config file: " .. tostring(err))
     end
-
     if G_reader_settings then
         G_reader_settings:saveSetting(SETTINGS_KEY, cfg)
         if G_reader_settings.flush then
@@ -298,7 +330,6 @@ function BookNotes:saveConfig(cfg)
         end
     end
 end
-
 -- showApiSettingsDialog: Lets the user configure endpoint, API key, and model inside KOReader.
 function BookNotes:showApiSettingsDialog(on_saved)
     local cfg = self:getConfig()
@@ -316,11 +347,6 @@ function BookNotes:showApiSettingsDialog(on_saved)
                 text = cfg.api_key,
                 input = cfg.api_key,
                 hint = _("API Key"),
-            },
-            {
-                text = cfg.model,
-                input = cfg.model,
-                hint = _("Model (e.g. gpt-6-luna, gpt-4.1, gemini-2.5-flash)"),
             },
         },
         buttons = {
@@ -340,11 +366,9 @@ function BookNotes:showApiSettingsDialog(on_saved)
                         local new_cfg = {
                             api_url = self:normalizeApiUrl(fields[1]),
                             api_key = (fields[2] or ""):match("^%s*(.-)%s*$"),
-                            model = (fields[3] or ""):match("^%s*(.-)%s*$"),
+                            model = "gpt-5-search-api",
+                            character_detail = cfg.character_detail,
                         }
-                        if new_cfg.model == "" then
-                            new_cfg.model = "gpt-6-luna"
-                        end
                         if new_cfg.api_key == "" then
                             UIManager:show(InfoMessage:new{
                                 text = _("Please enter an API key before saving."),
@@ -372,7 +396,6 @@ function BookNotes:showApiSettingsDialog(on_saved)
     UIManager:show(dlg)
     dlg:onShowKeyboard()
 end
-
 -- getBookMeta: Resolves title and author from book_props, open document, or sidecar metadata.
 function BookNotes:getBookMeta(book_path, book_props)
     local props = book_props
@@ -386,7 +409,6 @@ function BookNotes:getBookMeta(book_path, book_props)
             end
         end
     end
-
     if (not props or (not props.title and not props.display_title)) and book_path then
         local ok, ds = pcall(DocSettings.open, DocSettings, book_path)
         if ok and ds then
@@ -396,7 +418,6 @@ function BookNotes:getBookMeta(book_path, book_props)
             end
         end
     end
-
     local title = props and (props.display_title or props.title)
     if not title or title == "" then
         local target_path = book_path or (self.ui and self.ui.document and self.ui.document.file)
@@ -408,25 +429,20 @@ function BookNotes:getBookMeta(book_path, book_props)
     if not title or title == "" then
         title = _("Book Notes")
     end
-
     local author = props and (props.authors or props.author) or ""
     if type(author) == "table" then
         author = table.concat(author, ", ")
     end
-
     return title, author
 end
-
 -- getBookTitle: Resolves a book's title from metadata, falling back to filename.
 function BookNotes:getBookTitle(book_path, book_props)
     local title = self:getBookMeta(book_path, book_props)
     return title
 end
-
 -- showBookNotes: Opens notes for the currently open book in Reader.
 function BookNotes:showBookNotes()
     logger.info("BookNotes: Showing notes...")
-
     if not self.ui or not self.ui.document or not self.ui.document.file then
         logger.warn("BookNotes: No book file found.")
         UIManager:show(InfoMessage:new{
@@ -435,19 +451,15 @@ function BookNotes:showBookNotes()
         })
         return
     end
-
     self:showBookNotesForPath(self.ui.document.file, nil)
 end
-
 -- showBookNotesForPath: Finds or creates book_notes.txt for book_path and opens the viewer.
 function BookNotes:showBookNotesForPath(book_path, book_props)
     if not book_path or book_path == "" then
         return
     end
-
     local book_title = self:getBookTitle(book_path, book_props)
     logger.info("BookNotes: Book path: " .. book_path)
-
     local sdr_path = self:findSDRPath(book_path)
     if not sdr_path then
         UIManager:show(InfoMessage:new{
@@ -456,30 +468,26 @@ function BookNotes:showBookNotesForPath(book_path, book_props)
         })
         return
     end
-
     local notes_file_path = ffiUtil.joinPath(sdr_path, self.NOTE_FILENAME)
     logger.info("BookNotes: Notes file path: " .. notes_file_path)
-
     local attr = lfs.attributes(notes_file_path)
     if not (attr and attr.mode == "file") then
         local created, err = self:createDefaultNotesFile(sdr_path, notes_file_path)
         if not created then
             logger.warn("BookNotes: Failed to create notes file: " .. tostring(err))
             UIManager:show(InfoMessage:new{
-                text = T(_("Could not create %1."), self.NOTE_FILENAME),
+                text = T(("Could not create %1."), self.NOTE_FILENAME),
                 timeout = 3,
             })
             return
         end
         UIManager:show(InfoMessage:new{
-            text = T(_("Created %1 in:\n%2"), self.NOTE_FILENAME, sdr_path),
+            text = T(("Created %1 in:\n%2"), self.NOTE_FILENAME, sdr_path),
             timeout = 4,
         })
     end
-
     self:showUnifiedNotes(notes_file_path, book_title, book_path, book_props)
 end
-
 -- generateCharactersForPath: Generates or merges setup-only character summaries via LLM API
 -- and saves to === Characters ===. When is_merge is true, keeps existing entries untouched
 -- and appends only newly discovered [Major] and [Minor] characters.
@@ -487,7 +495,6 @@ function BookNotes:generateCharactersForPath(book_path, book_props, is_merge)
     if not book_path or book_path == "" then
         return
     end
-
     local cfg = self:getConfig()
     if not cfg.api_key or cfg.api_key == "" then
         self:showApiSettingsDialog(function()
@@ -495,7 +502,6 @@ function BookNotes:generateCharactersForPath(book_path, book_props, is_merge)
         end)
         return
     end
-
     local book_title, book_author = self:getBookMeta(book_path, book_props)
     local sdr_path = self:findSDRPath(book_path)
     if not sdr_path then
@@ -505,21 +511,17 @@ function BookNotes:generateCharactersForPath(book_path, book_props, is_merge)
         })
         return
     end
-
     local notes_file_path = ffiUtil.joinPath(sdr_path, self.NOTE_FILENAME)
-
     local existing_chars = ""
     local attr = lfs.attributes(notes_file_path)
     if attr and attr.mode == "file" then
         local existing_sections = self:parseNotesFile(notes_file_path)
         existing_chars = (existing_sections and existing_sections["Characters"]) or ""
     end
-
     -- If Fill Gaps is triggered on an empty Characters section, run full generation instead
     if is_merge and (existing_chars == "" or existing_chars == "-") then
         is_merge = false
     end
-
     local function startRequest()
         if is_merge then
             self:fetchAndMergeMissingCharacters(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, existing_chars)
@@ -527,7 +529,6 @@ function BookNotes:generateCharactersForPath(book_path, book_props, is_merge)
             self:fetchAndSaveCharacterList(book_title, book_author, sdr_path, notes_file_path, book_path, book_props)
         end
     end
-
     local function runGeneration()
         local ok_net, NetworkMgr = pcall(require, "ui/network/manager")
         if ok_net and NetworkMgr then
@@ -543,35 +544,21 @@ function BookNotes:generateCharactersForPath(book_path, book_props, is_merge)
         end
         startRequest()
     end
-
     if not is_merge and existing_chars ~= "" and existing_chars ~= "-" then
         UIManager:show(ConfirmBox:new{
-            text = T(_('Replace existing Characters section for "%1"?'), book_title),
-            ok_text = _("Generate"),
+            text = T(_('Replace all existing character notes for "%1" with fresh spoiler-restricted notes? A local backup will be created before saving. Summary and Quotes will be preserved.'), book_title),
+            ok_text = _("Replace Characters"),
             ok_callback = runGeneration,
         })
         return
     end
-
     runGeneration()
 end
-
--- isReasoningModel: Detects OpenAI reasoning models (gpt-5*, gpt-6*, o1*, o3*, o4*)
--- which consume max_completion_tokens on internal reasoning and reject temperature.
-function BookNotes:isReasoningModel(model)
-    local m = (model or ""):lower()
-    if m:match("^o[134]") or m:match("^gpt%-5") or m:match("^gpt%-6") then
-        return true
-    end
-    return false
-end
-
 -- extractCompletionText: Pulls assistant text from Chat Completions or Responses-style payloads.
 function BookNotes:extractCompletionText(parsed)
     if type(parsed) ~= "table" then
         return nil
     end
-
     local choice = parsed.choices and parsed.choices[1]
     if choice and type(choice.message) == "table" then
         local msg_content = choice.message.content
@@ -592,39 +579,29 @@ function BookNotes:extractCompletionText(parsed)
             end
         end
     end
-
     if type(parsed.output_text) == "string" and not parsed.output_text:match("^%s*$") then
         return parsed.output_text
     end
-
     return nil
 end
-
 -- callChatCompletion: Helper for OpenAI-compatible /chat/completions POST requests.
-function BookNotes:callChatCompletion(cfg, messages, reasoning_effort)
+function BookNotes:callChatCompletion(cfg, messages)
+    if cfg.api_url ~= "https://api.openai.com/v1/chat/completions" then
+        return nil, "Web search requires the official OpenAI API endpoint"
+    end
     local json = require("json")
     local http = require("socket.http")
     local https = require("ssl.https")
     local ltn12 = require("ltn12")
-
     local body_table = {
-        model = cfg.model,
+        model = "gpt-5-search-api",
         messages = messages,
+        web_search_options = { search_context_size = "high" },
     }
-
-    if self:isReasoningModel(cfg.model) then
-        body_table.max_completion_tokens = 12000
-        body_table.reasoning_effort = reasoning_effort or "medium"
-    else
-        body_table.temperature = 0.2
-        body_table.max_tokens = 3000
-    end
-
     local payload = json.encode(body_table)
-
     local response_chunks = {}
     local requester = cfg.api_url:match("^https://") and https or http
-    local res, code = requester.request{
+    local res, code, headers = requester.request{
         url = cfg.api_url,
         method = "POST",
         headers = {
@@ -635,360 +612,292 @@ function BookNotes:callChatCompletion(cfg, messages, reasoning_effort)
         source = ltn12.source.string(payload),
         sink = ltn12.sink.table(response_chunks),
     }
-
     local raw_body = table.concat(response_chunks)
     if not res or tonumber(code) ~= 200 then
         logger.warn("BookNotes: API request failed: url=" .. tostring(cfg.api_url) .. " code=" .. tostring(code) .. " body=" .. raw_body:sub(1, 300))
+        local status = tonumber(code)
+        local ok_error, decoded = pcall(json.decode, raw_body)
+        local api_error = ok_error and type(decoded) == "table" and decoded.error or nil
+        local error_code = type(api_error) == "table" and tostring(api_error.code or api_error.type or "") or ""
+        if status == 429 and (error_code == "insufficient_quota" or error_code == "billing_hard_limit_reached" or raw_body:lower():find("exceeded your current quota", 1, true)) then
+            return nil, "API quota exhausted; check billing"
+        end
+        if status == 429 or status == 500 or status == 502 or status == 503 or status == 504 then
+            local retry_after = type(headers) == "table" and tonumber(headers["retry-after"] or headers["Retry-After"]) or nil
+            return nil, tostring(status), retry_after or 0
+        end
         return nil, tostring(code or "connection error")
     end
-
     if raw_body:match("^%s*<") then
         logger.warn("BookNotes: Received HTML instead of JSON from " .. tostring(cfg.api_url))
-        return nil, "invalid api_url (received HTML, check api.openai.com)"
+        return nil, "invalid api_url (received HTML, check API endpoint)"
     end
-
     local ok_json, parsed = pcall(json.decode, raw_body)
     local content = ok_json and self:extractCompletionText(parsed) or nil
-
     if not content or content:match("^%s*$") then
         local finish_reason = ok_json
-            and parsed
-            and parsed.choices
-            and parsed.choices[1]
-            and parsed.choices[1].finish_reason
+        and parsed
+        and parsed.choices
+        and parsed.choices[1]
+        and parsed.choices[1].finish_reason
         logger.warn("BookNotes: Empty response from API (finish_reason=" .. tostring(finish_reason) .. "): " .. raw_body:sub(1, 500))
         if finish_reason == "length" then
             return nil, "empty response (token limit)"
         end
         return nil, "empty response"
     end
-
+    local choice = type(parsed) == "table" and parsed.choices and parsed.choices[1]
+    if choice and choice.finish_reason == "length" then
+        logger.warn("BookNotes v22: API response truncated (token limit)")
+        return nil, "Incomplete response (token limit)"
+    end
     return (content:match("^%s*(.-)%s*$")), nil
 end
-
--- fetchAndMergeMissingCharacters: Audits the existing === Characters === block, finds omitted
--- characters (including spouses, former suitors, business owners, and non-village relatives),
--- and non-destructively inserts them into [Major] and [Minor] with 2-3 sentence descriptions.
-function BookNotes:fetchAndMergeMissingCharacters(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, existing_chars)
-    local cfg = self:getConfig()
-    local wait_msg = InfoMessage:new{
-        text = T(_('Scanning for missing characters in "%1"...'), book_title),
-    }
-    UIManager:show(wait_msg)
-    UIManager:forceRePaint()
-
-    local ok_req, err_msg = pcall(function()
-        local book_desc = book_title
-        if book_author and book_author ~= "" then
-            book_desc = book_title .. " by " .. book_author
-        end
-
-        local system_msg = {
-            role = "system",
-            content = "You are a meticulous literary reference assistant auditing a reader's existing character list for a specific novel. You catch every omitted character—including spouses/partners of suspects, former suitors/lovers, local business owners, hosts/relatives in other cities, servants, clergy, doctors, solicitors, and investigators—while never repeating or rewriting anyone already listed, and never confusing characters from other books by the same author.",
-        }
-
-        local merge_prompt = "Book: " .. book_desc .. "\n\n"
-            .. "Existing character list (DO NOT repeat, rewrite, or re-list any character already present below, including maiden/married name variants):\n"
-            .. existing_chars .. "\n\n"
-            .. "Carefully check for any notable named characters who appear in " .. book_desc .. " but are MISSING from the list above:\n"
-            .. "- Check every suspect and former suitor/romantic interest\n"
-            .. "- Check the spouse or partner of every married character\n"
-            .. "- Check local business owners, coach/shop/inn operators, and former servants (including married names)\n"
-            .. "- Check family members, friends, or hosts in London or other towns who appear in scenes\n"
-            .. "- Check doctors, solicitors, clergy, police, and minor witnesses\n"
-            .. "- Do NOT include characters from other novels by this author.\n\n"
-            .. "If truly zero notable characters are missing, output exactly: NONE\n\n"
-            .. "Otherwise, output ONLY the missing characters grouped under exact markers:\n"
-            .. "[Major]\n"
-            .. "- Character Name: 2-3 vivid, informative setup sentences.\n"
-            .. "[Minor]\n"
-            .. "- Character Name: 2-3 concise, informative setup sentences.\n\n"
-            .. "Rules:\n"
-            .. "- Write 2-3 complete, well-crafted setup sentences for EVERY newly added character (covering their background/occupation, personality or social standing, and exact relationships/connections to other characters as introduced).\n"
-            .. "- Keep natural name casing (never ALL CAPS).\n"
-            .. "- Spoiler level: setup-only (only initial status, occupation, and relationships as introduced; zero culprits, killers, twists, hidden identities, or endings).\n"
-            .. "- Output only the missing [Major] and/or [Minor] entries (or NONE) with no commentary."
-
-        local additions, err = self:callChatCompletion(cfg, {
-            system_msg,
-            { role = "user", content = merge_prompt },
-        }, "medium")
-
-        UIManager:close(wait_msg)
-
-        if not additions then
-            UIManager:show(InfoMessage:new{
-                text = T(_("Fill Gaps failed (%1)."), tostring(err)),
-                timeout = 4,
-            })
-            return
-        end
-
-        if additions:match("^%s*NONE%s*$") then
-            UIManager:show(InfoMessage:new{
-                text = _("No missing characters found."),
-                timeout = 2,
-            })
-            self:showUnifiedNotes(notes_file_path, book_title, book_path, book_props)
-            return
-        end
-
-        local merged_chars = self:mergeCharactersBlockNonDestructive(existing_chars, additions)
-        util.makePath(sdr_path)
-
-        local existing_content = ""
-        local existing_file = io.open(notes_file_path, "r")
-        if existing_file then
-            existing_content = existing_file:read("*a") or ""
-            existing_file:close()
-        end
-
-        local updated_content = self:upsertCharactersSection(existing_content, merged_chars)
-        local ok_write, write_err = self:writeNotesFile(notes_file_path, updated_content)
-        if not ok_write then
-            logger.warn("BookNotes: Could not write merged characters: " .. tostring(write_err))
-            UIManager:show(InfoMessage:new{
-                text = _("Could not save merged characters."),
-                timeout = 3,
-            })
-            return
-        end
-
-        UIManager:show(InfoMessage:new{
-            text = _("Added missing characters!"),
-            timeout = 2,
-        })
-        self:showUnifiedNotes(notes_file_path, book_title, book_path, book_props)
-    end)
-
-    if not ok_req then
-        UIManager:close(wait_msg)
-        logger.warn("BookNotes: Merge error: " .. tostring(err_msg))
-        UIManager:show(InfoMessage:new{
-            text = T(_("Fill Gaps error: %1"), tostring(err_msg)),
-            timeout = 4,
-        })
-    end
+-- Strict structured API output; legacy text is read only from local notes.
+local function trim(v) return (v:match("^%s*(.-)%s*$")) end
+local honorifics = {mr=true, mrs=true, ms=true, miss=true, dr=true, doctor=true,
+    justice=true, judge=true, sir=true, lady=true, lord=true, professor=true,
+    inspector=true, detective=true, captain=true, colonel=true, major=true,
+    general=true, lieutenant=true, sergeant=true, reverend=true, rev=true}
+local function nameKey(v)
+    local plain = trim(v:lower():gsub("[.]", ""))
+    local words = {}
+    for word in plain:gmatch("%S+") do words[#words+1] = word end
+    -- Only strip titles when a multi-word personal name remains.
+    -- Never infer that a surname alone identifies the same person.
+    local first = 1
+    while first < #words and honorifics[words[first]] do first = first + 1 end
+    if #words - first + 1 >= 2 then plain = table.concat(words, " ", first) end
+    return plain:gsub("[%p%s]", ""):gsub("“", ""):gsub("”", ""):gsub("’", "")
 end
-
--- mergeCharactersBlockNonDestructive: Keeps existing === Characters === lines byte-for-byte
--- untouched and inserts newly discovered [Major] and [Minor] lines into their matching tiers.
-function BookNotes:mergeCharactersBlockNonDestructive(existing_chars, additions_text)
-    local major_add = {}
-    local minor_add = {}
-    local bucket = major_add
-
-    for line in (additions_text .. "\n"):gmatch("(.-)\n") do
-        local trimmed = line:match("^%s*(.-)%s*$")
-        if trimmed ~= "" then
-            local marker = trimmed:match("^%[([^%]]+)%]%s*:?$")
-            if marker and marker:lower():find("minor") then
-                bucket = minor_add
-            elseif marker and marker:lower():find("major") then
-                bucket = major_add
-            elseif not trimmed:match("^===") then
-                local clean = trimmed:gsub("^[-•*·]%s*", "")
-                if clean:find(":") or clean:find("—") or clean:find("–") then
-                    table.insert(bucket, "- " .. clean)
+local function validName(v)
+    if type(v) ~= "string" then return false end
+    local l = v:lower()
+    return #v > 0 and #v <= 100 and not v:find("[:/\n\r%[%]!?]")
+        and not l:match("^here is") and not l:match("^here are")
+        and not l:match("^this is") and not l:match("^alternate title")
+        and not l:match("^publication") and not l:match("^sources")
+        and l ~= "uk title" and l ~= "us title" and l ~= "british title"
+        and l ~= "american title" and l ~= "none" and l ~= "unknown"
+end
+local function cleanDescription(v)
+    if type(v) ~= "string" then return "" end
+    v = v:gsub("%(%[[^%]]+%]%(%s*https?%s*:%s*[^%)]*%)%)", "")
+    v = v:gsub("%[[^%]]+%]%(%s*https?%s*:%s*[^%)]*%)", "")
+    v = v:gsub("https?%s*:%s*//[^%s%)%]]+", "")
+    return trim(v:gsub("%s+", " "))
+end
+-- Never use alternative identities as matching keys or display labels.
+local function safeName(name)
+    if type(name) ~= "string" then return "" end
+    return trim((name:gsub("%b()", ""):gsub("%b[]", "")))
+end
+local function legacyRows(text)
+    local rows = {}
+    for line in ((text or "") .. "\n"):gmatch("(.-)\n") do
+        local name, desc = line:match("^%s*%- ([^:]+):%s*(.+)$")
+        if name then rows[#rows+1] = {name=safeName(name), description=desc} end
+    end
+    return rows
+end
+local function mergeRows(rows, book_title, book_author)
+    local result, index = {}, {}
+    for _, row in ipairs(rows) do
+        if type(row) == "table" then
+            local name = safeName(row.name)
+            local desc = cleanDescription(row.description)
+            local key = nameKey(name)
+            if validName(name) and key ~= "" and desc ~= "" and not index[key] then
+                index[key] = true
+                result[#result+1] = {name=name, description=desc}
+            end
+        end
+    end
+    table.sort(result, function(a,b) return a.name:lower() < b.name:lower() end)
+    local lines = {}
+    for _, row in ipairs(result) do
+        lines[#lines+1] = "- " .. row.name .. ": " .. row.description
+    end
+    return table.concat(lines, "\n"), #lines
+end
+function BookNotes:normalizeGeneratedCharacters(text, book_title, book_author)
+    return mergeRows(legacyRows(text), book_title, book_author)
+end
+function BookNotes:countCharacterEntries(text)
+    local _, count = self:normalizeGeneratedCharacters(text)
+    return count
+end
+function BookNotes:parseStructuredCharacters(raw)
+    local json = require("json")
+    raw = trim(raw or ""):gsub("^\239\187\191", "")
+    local function decode(candidate)
+        local ok, data = pcall(json.decode, candidate)
+        if not ok or type(data) ~= "table" then return nil end
+        local list = data.characters
+        if list == nil and candidate:match("^%s*%[") then list = data end
+        if type(list) ~= "table" then return nil end
+        local rows = {}
+        for _, row in ipairs(list) do
+            if type(row) == "table" and validName(safeName(row.name)) and cleanDescription(row.description) ~= "" then
+                rows[#rows+1] = {name=safeName(row.name), description=row.description}
+            else
+                return nil
+            end
+        end
+        if next(list) ~= nil and #rows == 0 then return nil end
+        return rows
+    end
+    local rows = decode(raw)
+    if rows then return rows end
+    -- Extract complete JSON containers without treating braces in strings as syntax.
+    -- Do not recover partial/truncated character lists or interpret arbitrary prose.
+    local stack, start, quoted, escaped = {}, nil, false, false
+    for i = 1, #raw do
+        local c = raw:sub(i,i)
+        if start then
+            if quoted then
+                if escaped then escaped = false
+                elseif c == "\\" then escaped = true
+                elseif c == '"' then quoted = false end
+            elseif c == '"' then quoted = true
+            elseif c == "{" or c == "[" then stack[#stack+1] = c
+            elseif c == "}" or c == "]" then
+                local expected = c == "}" and "{" or "["
+                if stack[#stack] ~= expected then
+                    stack, start = {}, nil
+                else
+                    stack[#stack] = nil
+                    if #stack == 0 then
+                        rows = decode(raw:sub(start,i))
+                        if rows then return rows end
+                        start = nil
+                    end
                 end
             end
+        elseif c == "{" or c == "[" then
+            start, stack, quoted, escaped = i, {c}, false, false
         end
     end
-
-    local lines = {}
-    for line in (existing_chars .. "\n"):gmatch("(.-)\n") do
-        table.insert(lines, line)
-    end
-    while #lines > 0 and lines[#lines]:match("^%s*$") do
-        table.remove(lines)
-    end
-
-    local minor_idx = nil
-    for i, line in ipairs(lines) do
-        local trimmed = line:match("^%s*(.-)%s*$")
-        if trimmed:match("^%[Minor%]") or trimmed:lower() == "minor characters" then
-            minor_idx = i
-            break
-        end
-    end
-
-    if minor_idx then
-        if #major_add > 0 then
-            local insert_pos = minor_idx
-            while insert_pos > 1 and lines[insert_pos - 1]:match("^%s*$") do
-                insert_pos = insert_pos - 1
-            end
-            for _, item in ipairs(major_add) do
-                table.insert(lines, insert_pos, item)
-                insert_pos = insert_pos + 1
-            end
-            if lines[insert_pos] and not lines[insert_pos]:match("^%s*$") then
-                table.insert(lines, insert_pos, "")
-            end
-        end
-        if #minor_add > 0 then
-            for _, item in ipairs(minor_add) do
-                table.insert(lines, item)
-            end
-        end
-    else
-        if #major_add > 0 then
-            for _, item in ipairs(major_add) do
-                table.insert(lines, item)
-            end
-        end
-        if #minor_add > 0 then
-            table.insert(lines, "")
-            table.insert(lines, "[Minor]")
-            for _, item in ipairs(minor_add) do
-                table.insert(lines, item)
-            end
-        end
-    end
-
-    return table.concat(lines, "\n")
+    return nil, start and "Incomplete JSON container" or "No valid character JSON container"
+end
+function BookNotes:mergeCharactersBlockNonDestructive(existing, additions, book_title, book_author)
+    local rows = legacyRows(additions)
+    for _, row in ipairs(legacyRows(existing)) do rows[#rows+1] = row end
+    return mergeRows(rows, book_title, book_author)
 end
 
--- fetchAndSaveCharacterList: Uses a 3-step recall + gap-audit + format pipeline so
--- primary suspects, spouses, business owners, and London/village acquaintances are not dropped.
-function BookNotes:fetchAndSaveCharacterList(book_title, book_author, sdr_path, notes_file_path, book_path, book_props)
+function BookNotes:runWebCharacterSearch(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, fill_gaps, attempt)
+    attempt = attempt or 0
     local cfg = self:getConfig()
-    local wait_msg = InfoMessage:new{
-        text = T(_('Generating character list for "%1"...'), book_title),
-    }
+    local wait_msg = InfoMessage:new{ text = T(_('Searching the web for characters in "%1"...'), book_title) }
     UIManager:show(wait_msg)
     UIManager:forceRePaint()
-
-    local ok_req, err_msg = pcall(function()
-        local book_desc = book_title
-        if book_author and book_author ~= "" then
-            book_desc = book_title .. " by " .. book_author
-        end
-
-        local system_msg = {
-            role = "system",
-            content = "You are a meticulous literary reference assistant with encyclopedic knowledge of novels. You recall every named character—including spouses of suspects, former suitors/lovers, local business owners, relatives/hosts in other cities, servants, clergy, doctors, solicitors, and investigators—and never confuse characters from other books by the same author.",
+    local ok, result, detail, retry_after = pcall(function()
+        local sections = self:parseNotesFile(notes_file_path)
+        local existing = (sections and sections.Characters) or ""
+        local old, before = self:normalizeGeneratedCharacters(existing, book_title, book_author)
+        local prompt = "Research the novel " .. book_title .. " by " .. (book_author or "") .. [[ using online sources. Identify alternate publication titles only for searching. Distinguish the novel from adaptations.
+CHARACTER DISCOVERY: Research a comprehensive roster of identifiable characters across the novel, including central, recurring, supporting and incidental characters. Consult multiple sources, including character indexes, cast lists, book previews, online editions and spoiler-free reviews. Search alternate publication titles where applicable. Include first-name-only characters, relatives, children, household staff, witnesses, colleagues and characters introduced by titles or descriptive labels. Do not restrict discovery to characters appearing in the opening pages. Include characters introduced later in ordinary, non-revelatory circumstances, but omit a character if their very existence or initial label would reveal a twist. Do not omit an otherwise safe character merely because their subsequent role involves spoilers or little safe information is available. No fixed character count.
+STRICT SPOILER PROTECTION: Assume the reader has just started the book. For each character use only the name and neutral facts available at their initial non-revelatory introduction. Prefer introductory passages and spoiler-free material for descriptions; do not reproduce facts from solution discussions or later plot developments. Never provide aliases, alternate identities, parenthetical names, expanded mysterious initials, disguises, impersonations, hidden connections, secret relationships, pregnancies, motives, suspicions, alibis, criminal involvement, deaths, fates or later events. Never confirm or deny suspicions. Do not link apparently separate characters. Describe openly established occupation, personality, appearance or relationships when safe; otherwise give a brief neutral description, even just a few words. If uncertain about a detail, omit the detail rather than the character, unless the name or existence itself is unsafe. Never invent details or imply narrative importance. Spoiler prevention takes absolute priority over descriptive detail and identity matching, not over inclusion of safely identifiable characters. Return each safe character exactly once. Return ONLY JSON in this shape: {"characters":[{"name":"Initial character name","description":"Brief introduction-only description."}]}. No aliases field, citations, URLs, classifications or commentary.]]
+        local detail_instructions = {
+            brief = "Prefer one concise identifying sentence.",
+            standard = "Prefer two to three informative sentences about occupation, personality, appearance and openly established relationships when safe.",
+            detailed = "Prefer three to five informative sentences about occupation, personality, appearance and openly established relationships when safe.",
         }
-
-        -- Step 1: Initial recall across every group in the book.
-        local recall_prompt = "Book: " .. book_desc .. "\n\n"
-            .. "List EVERY named character who appears in THIS specific book, organized by group:\n"
-            .. "1. Central household / victim's family & circle\n"
-            .. "2. All suspects, former suitors/lovers, and their spouses or partners\n"
-            .. "3. Local business owners, hotel/estate staff, and village/town residents\n"
-            .. "4. Friends, relatives, or hosts in London or other towns\n"
-            .. "5. Clergy, doctors, solicitors, servants, and maids\n"
-            .. "6. Police, constables, and amateur sleuths\n"
-            .. "7. Any other named minor characters\n\n"
-            .. "Do not include characters who only appear in other books by the author."
-
-        local cast_brainstorm, err1 = self:callChatCompletion(cfg, {
-            system_msg,
-            { role = "user", content = recall_prompt },
-        }, "medium")
-
-        if not cast_brainstorm then
-            UIManager:close(wait_msg)
-            UIManager:show(InfoMessage:new{
-                text = T(_("Character generation failed (%1)."), tostring(err1)),
-                timeout = 4,
-            })
-            return
+        prompt = prompt .. "\nDESCRIPTION DETAIL: " .. detail_instructions[cfg.character_detail or "standard"] .. " Length is a preference, never a quota. All spoiler restrictions override length. Never invent or pad details."
+        if fill_gaps then
+            local names = {}
+            for name in ("\n" .. old):gmatch("\n%- ([^:\n]+):") do names[#names+1] = name end
+            prompt = prompt .. "\nSearch specifically for characters missing from this existing roster: " .. table.concat(names, "; ") .. ". Return only missing characters in the same JSON format, or {\"characters\":[]} if none are found."
         end
-
-        -- Step 2: Explicit gap-audit to catch missed suspects, spouses, business owners, and non-village relatives.
-        local audit_prompt = "Review your list for " .. book_desc .. " carefully and check for omissions:\n"
-            .. "- Did you include EVERY suspect and former suitor/romantic interest?\n"
-            .. "- Did you include the SPOUSE or partner of every married character?\n"
-            .. "- Did you include local business owners, coach/shop/inn operators, and former servants (including married names)?\n"
-            .. "- Did you include family members or hosts in London or other towns who appear in scenes?\n"
-            .. "- Did you accidentally include anyone from a different book by this author?\n\n"
-            .. "Output the COMPLETE, corrected master list of every named character in " .. book_desc .. " (both your original list and any missing characters you just caught)."
-
-        local full_cast, err_audit = self:callChatCompletion(cfg, {
-            system_msg,
-            { role = "user", content = recall_prompt },
-            { role = "assistant", content = cast_brainstorm },
-            { role = "user", content = audit_prompt },
-        }, "medium")
-
-        if not full_cast then
-            full_cast = cast_brainstorm
+        logger.info("BookNotes v22: Search prompt: " .. prompt)
+        local raw, err, retry_delay = self:callChatCompletion(cfg, {{role="user", content=prompt}})
+        logger.info("BookNotes v22: Search response received=" .. tostring(raw ~= nil))
+        if not raw then return nil, err, retry_delay end
+        local rows, parse_error = self:parseStructuredCharacters(raw)
+        if not rows then
+            logger.warn("BookNotes v22: Structured response rejected; bytes=" .. #raw .. "; reason=" .. tostring(parse_error))
+            -- Retry once with the same spoiler constraints and a stricter format reminder.
+            local retry_prompt = prompt .. "\nFORMAT CORRECTION: Return a single complete JSON object with a characters array. Use double-quoted JSON strings, escape embedded quotes, and do not add Markdown or commentary. Keep all spoiler restrictions."
+            raw, err, retry_delay = self:callChatCompletion(cfg, {{role="user", content=retry_prompt}})
+            if not raw then return nil, err, retry_delay end
+            rows, parse_error = self:parseStructuredCharacters(raw)
+            if not rows then
+                logger.warn("BookNotes v22: Format retry rejected; bytes=" .. #raw .. "; reason=" .. tostring(parse_error))
+                return nil, "Invalid structured character response after format retry"
+            end
         end
-
-        -- Step 3: Convert the audited cast into spoiler-free [Major] and [Minor] sections with 2-3 sentence descriptions.
-        local format_prompt = "Using the complete audited cast list for " .. book_desc .. ", produce the final reader reference sheet.\n\n"
-            .. "Output ONLY these two sections using exact markers:\n"
-            .. "[Major]\n"
-            .. "- Character Name: 2-3 vivid, informative setup sentences.\n"
-            .. "[Minor]\n"
-            .. "- Character Name: 2-3 concise, informative setup sentences.\n\n"
-            .. "Rules:\n"
-            .. "- Include EVERY named character from your audited list in either [Major] or [Minor]—do NOT drop anyone.\n"
-            .. "- Put ALL protagonists, victims, suspects, former suitors/lovers, spouses of suspects, key family/household members, recurring hosts/relatives, and main investigators (typically 12 to 20 characters) under [Major], each described in 2-3 vivid, informative setup sentences covering background, demeanor, relationships, and initial role.\n"
-            .. "- Put remaining secondary/minor named characters under [Minor], each also described in 2-3 concise, informative setup sentences identifying their role, social/household context, and connection to the cast.\n"
-            .. "- Spoiler level: setup-only (only initial status, occupation, and relationships as introduced; zero culprits, killers, twists, hidden identities, or endings).\n"
-            .. "- Output only the [Major] and [Minor] lists with no extra commentary."
-
-        local generated, err2 = self:callChatCompletion(cfg, {
-            system_msg,
-            { role = "user", content = recall_prompt },
-            { role = "assistant", content = cast_brainstorm },
-            { role = "user", content = audit_prompt },
-            { role = "assistant", content = full_cast },
-            { role = "user", content = format_prompt },
-        }, "low")
-
-        UIManager:close(wait_msg)
-
-        if not generated then
-            UIManager:show(InfoMessage:new{
-                text = T(_("Character generation failed (%1)."), tostring(err2)),
-                timeout = 4,
-            })
-            return
+        local clean, found = mergeRows(rows, book_title, book_author)
+        if found == 0 then
+            if fill_gaps then return before, 0 end
+            return nil, "No usable named characters returned"
         end
-
+        -- Full generation replaces old descriptions; Fill Gaps preserves them.
+        local merged, total = clean, found
+        if fill_gaps then
+            merged, total = self:mergeCharactersBlockNonDestructive(old, clean, book_title, book_author)
+        end
+        logger.info("BookNotes v22: Existing=" .. before .. "; parsed=" .. found .. "; merged=" .. total)
+        local content = ""
+        local f = io.open(notes_file_path, "r")
+        if f then
+            local read, read_err = f:read("*a"); f:close()
+            if not read then return nil, "Could not read notes: " .. tostring(read_err) end
+            content = read
+        elseif lfs.attributes(notes_file_path) then return nil, "Could not open existing notes" end
         util.makePath(sdr_path)
-
-        local existing_content = ""
-        local existing_file = io.open(notes_file_path, "r")
-        if existing_file then
-            existing_content = existing_file:read("*a") or ""
-            existing_file:close()
+        if not fill_gaps and lfs.attributes(notes_file_path) then
+            if not f then return nil, "Could not read existing notes for backup" end
+            local base = notes_file_path .. ".replace." .. os.date("%Y%m%d-%H%M%S") .. ".bak"
+            local backup, n = base, 1
+            while lfs.attributes(backup) do
+                backup = base .. "." .. tostring(n); n = n + 1
+            end
+            local backed, backup_err = self:writeNotesFile(backup, content)
+            if not backed then return nil, "Backup failed; notes unchanged: " .. tostring(backup_err) end
         end
-
-        local updated_content = self:upsertCharactersSection(existing_content, generated)
-        local ok_write, write_err = self:writeNotesFile(notes_file_path, updated_content)
-        if not ok_write then
-            logger.warn("BookNotes: Could not write generated characters: " .. tostring(write_err))
-            UIManager:show(InfoMessage:new{
-                text = _("Could not save generated characters."),
-                timeout = 3,
-            })
+        local temp = notes_file_path .. ".generation.tmp"
+        local written, write_err = self:writeNotesFile(temp, self:upsertCharactersSection(content, merged))
+        if written then written, write_err = os.rename(temp, notes_file_path) end
+        if not written then os.remove(temp) end
+        if not written then return nil, write_err or "Could not save notes" end
+        return total, fill_gaps and (total - before) or total
+    end)
+    UIManager:close(wait_msg)
+    if ok and result == nil and retry_after ~= nil and attempt < 4 then
+        local delay = math.max(5 * 2^attempt, retry_after)
+        if delay <= 300 then
+            local notice = InfoMessage:new{ text=T(_("Temporary API error %1. Retrying in %2 seconds (%3/4)."), tostring(detail), tostring(delay), tostring(attempt+1)) }
+            UIManager:show(notice)
+            UIManager:scheduleIn(delay, function()
+                UIManager:close(notice)
+                self:runWebCharacterSearch(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, fill_gaps, attempt+1)
+            end)
             return
         end
-
-        self:showUnifiedNotes(notes_file_path, book_title, book_path, book_props)
-    end)
-
-    if not ok_req then
-        UIManager:close(wait_msg)
-        logger.warn("BookNotes: Generation error: " .. tostring(err_msg))
-        UIManager:show(InfoMessage:new{
-            text = T(_("Generation error: %1"), tostring(err_msg)),
-            timeout = 4,
-        })
     end
+    if not ok or result == nil then
+        local err = tostring(ok and detail or result)
+        logger.warn("BookNotes v22: Search failed: " .. err)
+        UIManager:show(InfoMessage:new{ text=T(_("Web search failed; existing notes unchanged (%1)."), err), timeout=5 })
+        return
+    end
+    UIManager:show(InfoMessage:new{ text=T(_("Characters: %1 (%2 returned or added)."), tostring(result), tostring(detail)), timeout=2 })
+    self:showUnifiedNotes(notes_file_path, book_title, book_path, book_props)
 end
 
+function BookNotes:fetchAndSaveCharacterList(book_title, book_author, sdr_path, notes_file_path, book_path, book_props)
+    return self:runWebCharacterSearch(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, false)
+end
+
+function BookNotes:fetchAndMergeMissingCharacters(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, existing_chars)
+    return self:runWebCharacterSearch(book_title, book_author, sdr_path, notes_file_path, book_path, book_props, true)
+end
 -- upsertCharactersSection: Inserts or replaces the === Characters === section while keeping other sections.
 function BookNotes:upsertCharactersSection(existing_content, characters_text)
     if not existing_content or existing_content:match("^%s*$") then
         return "=== Characters ===\n" .. characters_text .. "\n\n=== Summary ===\n\n=== Quotes ===\n"
     end
-
     local lines = {}
     for line in (existing_content .. "\n"):gmatch("(.-)\n") do
         table.insert(lines, line)
@@ -996,12 +905,10 @@ function BookNotes:upsertCharactersSection(existing_content, characters_text)
     if #lines > 0 and lines[#lines] == "" then
         table.remove(lines)
     end
-
     local out = {}
     local in_characters = false
     local replaced = false
     local header_pattern = "^%s*===%s*([^=]+)%s*===%s*$"
-
     for _, line in ipairs(lines) do
         local header = line:match(header_pattern)
         if header then
@@ -1020,14 +927,11 @@ function BookNotes:upsertCharactersSection(existing_content, characters_text)
             table.insert(out, line)
         end
     end
-
     if not replaced then
         return "=== Characters ===\n" .. characters_text .. "\n\n" .. existing_content
     end
-
     return table.concat(out, "\n")
 end
-
 -- isInDocSettings: Returns true if path sits under KOReader's docsettings directory.
 function BookNotes:isInDocSettings(path)
     if not path then
@@ -1036,7 +940,6 @@ function BookNotes:isInDocSettings(path)
     local docsettings_root = ffiUtil.joinPath(DataStorage:getDataDir(), "docsettings")
     return path == docsettings_root or path:sub(1, #docsettings_root + 1) == (docsettings_root .. "/")
 end
-
 -- getDocSettingsMirrorPath: Builds the central docsettings path for book_path
 -- even if KOReader's metadata location setting is currently different.
 function BookNotes:getDocSettingsMirrorPath(book_path)
@@ -1045,22 +948,18 @@ function BookNotes:getDocSettingsMirrorPath(book_path)
     local sdr_rel = rel_path:gsub("%.[^./]+$", "") .. ".sdr"
     return ffiUtil.joinPath(docsettings_root, sdr_rel)
 end
-
 -- findSDRPath: Prefers docsettings .sdr paths, then falls back to DocSettings and book_dir.
 function BookNotes:findSDRPath(book_path)
     local raw_candidates = {}
-
     local function add_candidate(path)
         if path and path ~= "" then
             table.insert(raw_candidates, path)
         end
     end
-
     local active_doc = self.ui and self.ui.document and self.ui.document.file
     if active_doc == book_path and self.ui and self.ui.doc_settings and self.ui.doc_settings.data_dir then
         add_candidate(self.ui.doc_settings.data_dir)
     end
-
     if DocSettings.findSidecarDir then
         add_candidate(DocSettings:findSidecarDir(book_path))
     end
@@ -1068,18 +967,14 @@ function BookNotes:findSDRPath(book_path)
         add_candidate(DocSettings:getSidecarDir(book_path))
     end
     add_candidate(self:getDocSettingsMirrorPath(book_path))
-
     local book_dir = book_path:match("^(.*)/") or "."
     local book_filename_ext = book_path:match("/([^/]+)$") or book_path
     local book_base_name = book_filename_ext:gsub("%.[^.]+$", "")
-
     add_candidate(ffiUtil.joinPath(book_dir, book_base_name .. ".sdr"))
     add_candidate(ffiUtil.joinPath(book_dir, book_filename_ext .. ".sdr"))
-
     local docsettings_candidates = {}
     local other_candidates = {}
     local seen = {}
-
     for _, path in ipairs(raw_candidates) do
         if not seen[path] then
             seen[path] = true
@@ -1090,7 +985,6 @@ function BookNotes:findSDRPath(book_path)
             end
         end
     end
-
     local ordered = {}
     for _, path in ipairs(docsettings_candidates) do
         table.insert(ordered, path)
@@ -1098,7 +992,6 @@ function BookNotes:findSDRPath(book_path)
     for _, path in ipairs(other_candidates) do
         table.insert(ordered, path)
     end
-
     for _, potential_path in ipairs(ordered) do
         local attr = lfs.attributes(potential_path)
         if attr and attr.mode == "directory" then
@@ -1106,44 +999,37 @@ function BookNotes:findSDRPath(book_path)
             return potential_path
         end
     end
-
     if ordered[1] then
         logger.info("BookNotes: Using new .sdr directory: " .. ordered[1])
         return ordered[1]
     end
-
     logger.warn("BookNotes: .sdr directory not found.")
     return nil
 end
-
 -- writeNotesFile: Ensures parent directory exists and writes content to filepath.
 function BookNotes:writeNotesFile(filepath, content)
     local parent_dir = filepath:match("^(.*)/")
     if parent_dir and parent_dir ~= "" then
         util.makePath(parent_dir)
     end
-
     local file, err = io.open(filepath, "w")
     if not file then
         return false, err
     end
-
-    file:write(content or "")
-    file:close()
+    local written, write_err = file:write(content or "")
+    local closed, close_err = file:close()
+    if not written or not closed then return false, write_err or close_err end
     return true
 end
-
 -- createDefaultNotesFile: Ensures sdr_path exists and writes DEFAULT_NOTES_TEMPLATE.
 function BookNotes:createDefaultNotesFile(sdr_path, notes_file_path)
     util.makePath(sdr_path)
-
     local ok, err = self:writeNotesFile(notes_file_path, DEFAULT_NOTES_TEMPLATE)
     if ok then
         logger.info("BookNotes: Created default notes file: " .. notes_file_path)
     end
     return ok, err
 end
-
 -- formatMinorLine: Formats a compact single-row minor character entry ("· Name — role") with hanging indent.
 function BookNotes:formatMinorLine(name, desc)
     local inline = "· " .. name .. " — " .. desc
@@ -1153,82 +1039,16 @@ function BookNotes:formatMinorLine(name, desc)
     local wrapped = wrapIndented(inline, MINOR_WRAP_WIDTH, MINOR_INDENT)
     return (wrapped:gsub("^" .. MINOR_INDENT, "", 1))
 end
-
 -- formatCharactersSection: Renders [Major] as two-line spaced blocks and [Minor] as a compact single-line list.
 function BookNotes:formatCharactersSection(body)
-    local major_blocks = {}
-    local minor_lines = {}
-    local mode = "major"
-
-    for line in (body .. "\n"):gmatch("(.-)\n") do
-        local trimmed = line:match("^%s*(.-)%s*$")
-        if trimmed ~= "" then
-            local marker = trimmed:match("^%[([^%]]+)%]%s*:?$")
-            if not marker then
-                marker = trimmed:match("^%*%*([^*]+)%*%*%s*:?$")
-            end
-            if not marker then
-                marker = trimmed:match("^#+%s*(.+)$")
-            end
-
-            if marker and marker:lower():find("minor") then
-                mode = "minor"
-            elseif marker and marker:lower():find("major") then
-                mode = "major"
-            else
-                local entry = trimmed:gsub("^[-*]%s*", ""):gsub("^•%s*", ""):gsub("^·%s*", "")
-                local name, desc = entry:match("^([^:]+):%s*(.+)$")
-                if not (name and desc) then
-                    name, desc = entry:match("^([^—–]+)%s+[—–]%s+(.+)$")
-                end
-
-                if mode == "minor" then
-                    if name and desc then
-                        name = name:match("^%s*(.-)%s*$")
-                        table.insert(minor_lines, self:formatMinorLine(name, desc))
-                    elseif entry:match("^[^:]+:%s*$") then
-                        name = entry:gsub(":%s*$", ""):match("^%s*(.-)%s*$")
-                        table.insert(minor_lines, "· " .. name)
-                    else
-                        local wrapped = wrapIndented(entry, MINOR_WRAP_WIDTH, MINOR_INDENT)
-                        if #minor_lines > 0 then
-                            minor_lines[#minor_lines] = minor_lines[#minor_lines] .. "\n" .. wrapped
-                        else
-                            table.insert(minor_lines, "· " .. entry)
-                        end
-                    end
-                else
-                    if name and desc then
-                        name = name:match("^%s*(.-)%s*$")
-                        table.insert(major_blocks, "• " .. name .. "\n" .. wrapIndented(desc, CHARACTER_WRAP_WIDTH, CHARACTER_INDENT))
-                    elseif entry:match("^[^:]+:%s*$") then
-                        name = entry:gsub(":%s*$", ""):match("^%s*(.-)%s*$")
-                        table.insert(major_blocks, "• " .. name)
-                    else
-                        local wrapped = wrapIndented(trimmed, CHARACTER_WRAP_WIDTH, CHARACTER_INDENT)
-                        if #major_blocks > 0 then
-                            major_blocks[#major_blocks] = major_blocks[#major_blocks] .. "\n" .. wrapped
-                        else
-                            table.insert(major_blocks, wrapped)
-                        end
-                    end
-                end
-            end
-        end
+    local clean, count = self:normalizeGeneratedCharacters(body)
+    if count == 0 then return body end
+    local blocks = {}
+    for name, desc in clean:gmatch("%- ([^:\n]+): ([^\n]+)") do
+        blocks[#blocks+1] = "• " .. name .. "\n" .. wrapIndented(desc, CHARACTER_WRAP_WIDTH, CHARACTER_INDENT)
     end
-
-    local parts = {}
-    if #major_blocks > 0 then
-        table.insert(parts, table.concat(major_blocks, "\n\n"))
-    end
-    if #minor_lines > 0 then
-        local minor_block = "Minor Characters\n" .. table.concat(minor_lines, "\n")
-        table.insert(parts, minor_block)
-    end
-
-    return table.concat(parts, "\n\n")
+    return "Characters\n" .. table.concat(blocks, "\n\n")
 end
-
 -- formatSectionBody: Applies display-only formatting for supported sections.
 function BookNotes:formatSectionBody(section_name, body)
     if not body or body == "" then
@@ -1239,32 +1059,99 @@ function BookNotes:formatSectionBody(section_name, body)
     end
     return body
 end
-
 -- buildUnifiedDisplay: Formats parsed sections into one readable view, skipping empty sections.
 function BookNotes:buildUnifiedDisplay(sections, section_order)
     local blocks = {}
-
-    if sections["__GENEL__"] then
-        table.insert(blocks, sections["__GENEL__"])
+    if sections["GENEL"] then
+        table.insert(blocks, sections["GENEL"])
     end
-
     for _, section_name in ipairs(section_order) do
-        if section_name ~= "__GENEL__" then
+        if section_name ~= "GENEL" then
             local body = self:formatSectionBody(section_name, sections[section_name])
             if body ~= "" then
                 table.insert(blocks, section_name .. "\n" .. string.rep("─", 24) .. "\n" .. body)
             end
         end
     end
-
     return table.concat(blocks, "\n\n")
 end
-
 -- showUnifiedNotes: Opens all non-empty notes in TextViewer with Sections, Generate, Fill Gaps, Edit, and Close buttons.
+function BookNotes:cleanUpCharacters(filepath, book_title, book_path, book_props)
+    local sections = self:parseNotesFile(filepath)
+    local body = sections and sections.Characters or ""
+    local title, author = self:getBookMeta(book_path, book_props)
+    local rows = legacyRows(body)
+    for line in (body .. "\n"):gmatch("(.-)\n") do
+        local v = trim(line)
+        if v ~= "" and v ~= "[Major]" and v ~= "[Minor]" and v ~= "[Supporting]" then
+            local name, desc = v:match("^%- ([^:]+):%s*(.+)$")
+            if not name or not validName(trim(name)) or cleanDescription(desc) == "" then
+                UIManager:show(InfoMessage:new{ text=_("Cleanup skipped: unrecognized character entry. Notes unchanged."), timeout=4 })
+                return
+            end
+        end
+    end
+    local clean, count = mergeRows(rows, title or book_title, author)
+    if count == 0 then return end
+    local f = io.open(filepath, "r")
+    if not f then return end
+    local content = f:read("*a"); f:close()
+    local updated = self:upsertCharactersSection(content, clean)
+    if updated ~= content then
+        local backup = filepath .. ".cleanup.bak"
+        if lfs.attributes(backup) then backup = backup .. "." .. tostring(os.time()) end
+        local ok = self:writeNotesFile(backup, content)
+        if not ok then UIManager:show(InfoMessage:new{ text=_("Backup failed; notes unchanged."), timeout=4 }); return end
+        local temp = filepath .. ".cleanup.tmp"
+        local saved = self:writeNotesFile(temp, updated)
+        if not saved or not os.rename(temp, filepath) then
+            os.remove(temp)
+            UIManager:show(InfoMessage:new{ text=_("Cleanup failed; notes unchanged."), timeout=4 }); return
+        end
+    end
+    UIManager:show(InfoMessage:new{ text=T(_("Characters: %1 (%2 duplicates removed)."), tostring(count), tostring(#rows-count)), timeout=3 })
+end
+
+function BookNotes:searchCharacters(filepath, book_title)
+    local sections = self:parseNotesFile(filepath)
+    local body = sections and sections.Characters or ""
+    local clean = self:normalizeGeneratedCharacters(body)
+    local dialog
+    dialog = InputDialog:new{
+        title = _("Search Characters"),
+        input = "", input_type = "text",
+        buttons = {{
+            { text = _("Cancel"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Search"), is_enter_default = true, callback = function()
+                local query = trim(dialog:getInputText() or ""):lower()
+                if query == "" then return end
+                local matches = {}
+                for name, desc in clean:gmatch("%- ([^:\n]+): ([^\n]+)") do
+                    if name:lower():find(query, 1, true) then
+                        matches[#matches+1] = "• " .. name .. "\n" .. wrapIndented(desc, CHARACTER_WRAP_WIDTH, CHARACTER_INDENT)
+                    end
+                end
+                UIManager:close(dialog)
+                local results
+                results = TextViewer:new{
+                    title = T(_("Character matches: %1"), tostring(#matches)),
+                    text = #matches > 0 and table.concat(matches, "\n\n") or _("No matching characters."),
+                    width = Screen:getWidth() * 0.92, height = Screen:getHeight() * 0.9,
+                    buttons_table = {{{text = _("Search Again"), callback = function()
+                        UIManager:close(results); self:searchCharacters(filepath, book_title)
+                    end}, {text = _("Close"), callback = function() UIManager:close(results) end}}},
+                }
+                UIManager:show(results)
+            end },
+        }},
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
 function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
     book_title = book_title or self:getBookTitle(book_path, book_props)
     local target_book = book_path or (self.ui and self.ui.document and self.ui.document.file)
-
     local sections, section_order = self:parseNotesFile(filepath)
     if not sections then
         UIManager:show(InfoMessage:new{
@@ -1273,23 +1160,19 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
         })
         return
     end
-
     local display_text = self:buildUnifiedDisplay(sections, section_order)
     if display_text == "" then
         self:editNotesFile(filepath, nil, book_title, target_book, book_props)
         return
     end
-
     local viewer
     local buttons_row = {}
-
     local named_count = 0
     for _, name in ipairs(section_order) do
-        if name ~= "__GENEL__" and sections[name] and sections[name] ~= "" then
+        if name ~= "GENEL" and sections[name] and sections[name] ~= "" then
             named_count = named_count + 1
         end
     end
-
     if named_count > 1 then
         table.insert(buttons_row, {
             text = _("Sections"),
@@ -1299,10 +1182,9 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
             end,
         })
     end
-
     if target_book then
         table.insert(buttons_row, {
-            text = _("Generate"),
+            text = _("Replace Characters"),
             callback = function()
                 UIManager:close(viewer)
                 self:generateCharactersForPath(target_book, book_props, false)
@@ -1316,7 +1198,6 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
             end,
         })
     end
-
     table.insert(buttons_row, {
         text = _("Edit"),
         callback = function()
@@ -1324,7 +1205,6 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
             self:editNotesFile(filepath, nil, book_title, target_book, book_props)
         end,
     })
-
     table.insert(buttons_row, {
         text = _("Close"),
         is_enter_default = true,
@@ -1332,7 +1212,6 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
             UIManager:close(viewer)
         end,
     })
-
     viewer = TextViewer:new{
         title = book_title,
         text = display_text,
@@ -1340,75 +1219,69 @@ function BookNotes:showUnifiedNotes(filepath, book_title, book_path, book_props)
         height = Screen:getHeight() * 0.9,
         buttons_table = {
             buttons_row,
+            {{ text = _("Search Characters"), callback = function()
+                self:searchCharacters(filepath, book_title)
+            end }, { text = _("Clean Up Characters"), callback = function()
+                UIManager:close(viewer)
+                self:cleanUpCharacters(filepath, book_title, target_book, book_props)
+                self:showUnifiedNotes(filepath, book_title, target_book, book_props)
+            end }},
         },
     }
-
     UIManager:show(viewer)
 end
-
 -- parseNotesFile: Reads the note file line-by-line and parses it into sections.
 -- Sections are delimited by '=== Header Name ==='.
 function BookNotes:parseNotesFile(filepath)
     logger.info("BookNotes: Parsing file: " .. filepath)
-
     local file = io.open(filepath, "r")
     if not file then
         logger.warn("BookNotes: Could not open file: " .. filepath)
         return nil
     end
-
     local sections = {}
     local section_order = {}
     local current_section_name = nil
     local current_section_lines = {}
     local header_pattern = "^%s*===%s*([^=]+)%s*===%s*$"
-
     local function save_previous_section()
         if current_section_name then
             local section_text = table.concat(current_section_lines, "\n")
             section_text = section_text:match("^%s*(.-)%s*$") or ""
-
             if section_text ~= "" then
                 sections[current_section_name] = section_text
                 logger.dbg("BookNotes: Saved section: " .. current_section_name ..
-                               " (" .. string.len(section_text) .. " chars)")
+                " (" .. string.len(section_text) .. " chars)")
             end
-
             current_section_lines = {}
         end
     end
-
     for line in file:lines() do
         local header_match = line:match(header_pattern)
-
         if header_match then
             save_previous_section()
             current_section_name = header_match:match("^%s*(.-)%s*$")
-            table.insert(section_order, current_section_name)
+            table.insert(section_order
+                , current_section_name)
             logger.dbg("BookNotes: New header found: " .. current_section_name)
         else
             if not current_section_name then
-                current_section_name = "__GENEL__"
+                current_section_name = "GENEL"
                 table.insert(section_order, current_section_name)
             end
             table.insert(current_section_lines, line)
         end
     end
-
     save_previous_section()
     file:close()
-
     logger.info("BookNotes: Found " .. #section_order .. " sections.")
     return sections, section_order
 end
-
 -- showSectionMenu: Optional jump menu when you have multiple populated sections.
 function BookNotes:showSectionMenu(sections, section_order, original_filepath, book_title, book_path, book_props)
     book_title = book_title or self:getBookTitle(book_path, book_props)
-
     local menu
     local item_table = {}
-
     table.insert(item_table, {
         text = _("📄 All Notes"),
         callback = function()
@@ -1416,7 +1289,6 @@ function BookNotes:showSectionMenu(sections, section_order, original_filepath, b
             self:showUnifiedNotes(original_filepath, book_title, book_path, book_props)
         end,
     })
-
     table.insert(item_table, {
         text = _("✏️ Edit Notes"),
         callback = function()
@@ -1424,9 +1296,8 @@ function BookNotes:showSectionMenu(sections, section_order, original_filepath, b
         end,
         separator = true,
     })
-
     for _, section_name in ipairs(section_order) do
-        if section_name ~= "__GENEL__" and sections[section_name] and sections[section_name] ~= "" then
+        if section_name ~= "GENEL" and sections[section_name] and sections[section_name] ~= "" then
             local section_text = self:formatSectionBody(section_name, sections[section_name])
             table.insert(item_table, {
                 text = "📑 " .. section_name,
@@ -1436,32 +1307,27 @@ function BookNotes:showSectionMenu(sections, section_order, original_filepath, b
             })
         end
     end
-
-    if sections["__GENEL__"] then
+    if sections["GENEL"] then
         table.insert(item_table, {
-            text = _("📝 General Notes"),
+            text = ("📝 General Notes"),
             callback = function()
-                self:showSectionText(_("General Notes"), sections["__GENEL__"], original_filepath, menu, book_title, book_path, book_props)
+                self:showSectionText(("General Notes"), sections["GENEL"], original_filepath, menu, book_title, book_path, book_props)
             end,
             separator = true,
         })
     end
-
     menu = Menu:new{
         title = book_title,
         item_table = item_table,
         width = Screen:getWidth() * 0.9,
         height = Screen:getHeight() * 0.9,
     }
-
     UIManager:show(menu)
 end
-
 -- showSectionText: Displays a single section in TextViewer with All Notes/Edit/Close controls.
 function BookNotes:showSectionText(title, text, filepath, parent_menu, book_title, book_path, book_props)
     book_title = book_title or self:getBookTitle(book_path, book_props)
     logger.info("BookNotes: Showing text for: " .. title)
-
     if not text or text == "" then
         UIManager:show(InfoMessage:new{
             text = _("This section is empty."),
@@ -1469,10 +1335,8 @@ function BookNotes:showSectionText(title, text, filepath, parent_menu, book_titl
         })
         return
     end
-
     local viewer
     local buttons_row = {}
-
     if filepath then
         table.insert(buttons_row, {
             text = _("All Notes"),
@@ -1484,7 +1348,6 @@ function BookNotes:showSectionText(title, text, filepath, parent_menu, book_titl
                 self:showUnifiedNotes(filepath, book_title, book_path, book_props)
             end,
         })
-
         table.insert(buttons_row, {
             text = _("Edit"),
             callback = function()
@@ -1493,7 +1356,6 @@ function BookNotes:showSectionText(title, text, filepath, parent_menu, book_titl
             end,
         })
     end
-
     table.insert(buttons_row, {
         text = _("Close"),
         is_enter_default = true,
@@ -1501,7 +1363,6 @@ function BookNotes:showSectionText(title, text, filepath, parent_menu, book_titl
             UIManager:close(viewer)
         end,
     })
-
     viewer = TextViewer:new{
         title = book_title .. " — " .. title,
         text = text,
@@ -1511,22 +1372,18 @@ function BookNotes:showSectionText(title, text, filepath, parent_menu, book_titl
             buttons_row,
         },
     }
-
     UIManager:show(viewer)
 end
-
 -- editNotesFile: Opens the full book_notes.txt file in an editable dialog and saves changes.
 function BookNotes:editNotesFile(filepath, parent_menu, book_title, book_path, book_props)
     book_title = book_title or self:getBookTitle(book_path, book_props)
     logger.info("BookNotes: Editing notes file: " .. filepath)
-
     local content = ""
     local file = io.open(filepath, "r")
     if file then
         content = file:read("*a") or ""
         file:close()
     end
-
     local edit_dialog
     edit_dialog = InputDialog:new{
         title = book_title,
@@ -1559,7 +1416,6 @@ function BookNotes:editNotesFile(filepath, parent_menu, book_title, book_path, b
                             })
                             return
                         end
-
                         UIManager:close(edit_dialog)
                         if parent_menu then
                             UIManager:close(parent_menu)
@@ -1574,11 +1430,8 @@ function BookNotes:editNotesFile(filepath, parent_menu, book_title, book_path, b
             },
         },
     }
-
     UIManager:show(edit_dialog)
     edit_dialog:onShowKeyboard()
 end
-
 -- Return the plugin class
-
 return BookNotes
